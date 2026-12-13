@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -8,7 +8,10 @@ import { Geist_400Regular } from '@expo-google-fonts/geist/400Regular';
 import { Geist_600SemiBold } from '@expo-google-fonts/geist/600SemiBold';
 import { people, shifts as seed } from './data';
 
-const c = { plum: '#381932', violet: '#59447f', bg: '#eeedf1', white: '#ffffff', line: '#cfc9d8', soft: '#f1ecf8' };
+// Demo value: 30 seconds stands in for the real waiting time.
+const WAIT_MS = 30000;
+
+const c = { plum: '#381932', violet: '#59447f', bg: '#ffffff', white: '#ffffff', line: '#8d83a0', soft: '#f7f2ff' };
 
 const gap = (s) => s.places - s.who.length;
 const noMed = (s, ids) => s.med && ids.length > 0 && !ids.some((i) => people[i].med);
@@ -18,7 +21,9 @@ const blocked = (s, id) => {
   if (noMed(s, [...s.who, id])) return 'This shift includes medication. A trained volunteer must sign up first.';
   return null;
 };
-const status = (s) => (gap(s) > 0 ? `Needs ${gap(s)}` : 'Full') + (noMed(s, s.who) ? ' · needs medication-trained' : '');
+const canCover = (s, id) => !s.who.includes(id) && !people[id].coord && !blocked({ ...s, who: s.who.filter((i) => i !== s.swap.from) }, id);
+const swapped = (s) => ({ ...s, who: s.who.map((i) => (i === s.swap.from ? s.swap.to : i)), swap: null });
+const status = (s) => (s.swap ? (s.swap.to ? 'Waiting for approval · ' : 'Cover wanted · ') : '') + (gap(s) > 0 ? `Needs ${gap(s)}` : 'Full') + (noMed(s, s.who) ? ' · needs medication-trained' : '');
 
 function Btn({ label, onPress, kind = 'main', on }) {
   return (
@@ -49,7 +54,14 @@ export default function App() {
   const [asking, setAsking] = useState(false);
   const s = shifts.find((x) => x.id === openId);
   const update = (id, fn) => setShifts((all) => all.map((x) => (x.id === id ? { ...x, who: fn(x.who) } : x)));
-  const list = shifts.filter((x) => filter === 'All' || (filter === 'Open' ? gap(x) > 0 : x.who.includes(me)));
+  const patch = (id, change) => setShifts((all) => all.map((x) => (x.id === id ? { ...x, ...change } : x)));
+
+  useEffect(() => {
+    const timer = setInterval(() => setShifts((all) => all.map((x) =>
+      (x.swap?.to && people[x.swap.to].med && Date.now() - x.swap.at >= WAIT_MS ? swapped(x) : x))), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const list = shifts.filter((x) => filter === 'All' || (filter === 'Open' ? gap(x) > 0 || (x.swap && !x.swap.to) : x.who.includes(me)));
 
   let body;
   if (s) {
@@ -68,10 +80,13 @@ export default function App() {
         {mine && asking && (
           <>
             <Text style={st.warn}>Cancel {s.day}, {s.time}? Your place becomes open.</Text>
-            <Btn label="Yes, cancel" onPress={() => { update(s.id, (w) => w.filter((i) => i !== me)); setAsking(false); }} />
+            <Btn label="Yes, cancel" onPress={() => { update(s.id, (w) => w.filter((i) => i !== me)); if (s.swap?.from === me) patch(s.id, { swap: null }); setAsking(false); }} />
             <Btn kind="plain" label="Keep my shift" onPress={() => setAsking(false)} />
           </>
         )}
+        {mine && !s.swap && <Btn kind="plain" label="Running late: offer my shift" onPress={() => patch(s.id, { swap: { from: me } })} />}
+        {s.swap && <Text style={st.warn}>{people[s.swap.from].name} is running late. {s.swap.to ? `${people[s.swap.to].name} accepted; waiting for the coordinator.` : 'Looking for cover.'} {people[s.swap.from].name} stays responsible until approved.</Text>}
+        {s.swap && !s.swap.to && canCover(s, me) && <Btn label="Accept this shift" onPress={() => patch(s.id, { swap: { ...s.swap, to: me, at: Date.now() } })} />}
         {!mine && gap(s) > 0 && (why ? <Text style={st.warn}>{why}</Text>
           : <Btn label="Take shift" onPress={() => update(s.id, (w) => [...w, me])} />)}
       </>
@@ -80,6 +95,14 @@ export default function App() {
     const empty = shifts.filter((x) => gap(x) > 0 || noMed(x, x.who));
     body = (
       <>
+        {shifts.filter((x) => x.swap?.to).map((x) => (
+          <View key={x.id} style={[st.card, st.open]}>
+            <Text style={st.h2}>Transfer: {x.day} · {x.title}</Text>
+            <Text style={st.text}>{people[x.swap.from].name} → {people[x.swap.to].name}</Text>
+            <Btn label="Approve" onPress={() => patch(x.id, swapped(x))} />
+            <Btn kind="plain" label="Decline" onPress={() => patch(x.id, { swap: null })} />
+          </View>
+        ))}
         <Text style={st.h1}>Gaps this week: {empty.length}</Text>
         {empty.map((x) => (
           <View key={x.id} style={[st.card, st.open]}>
@@ -97,6 +120,18 @@ export default function App() {
   } else {
     body = (
       <>
+        {shifts.filter((x) => x.swap && (people[me].coord || (!x.swap.to && canCover(x, me)))).map((x) => {
+          const name = people[x.swap.from].name;
+          const approve = people[me].coord && x.swap.to;
+          return (
+            <Pressable key={x.id} accessibilityRole="button" style={st.banner} onPress={() => (approve ? setGaps(true) : setOpenId(x.id))}>
+              <Text style={st.bannerText}>
+                {approve ? `${name}’s shift transfer is waiting. Tap here to approve.` : `${name}’s shift is now available. Tap here for details.`}
+              </Text>
+              <Text style={st.text}>{x.day} · {x.time} · {x.title}</Text>
+            </Pressable>
+          );
+        })}
         <Text style={st.h1}>Shifts</Text>
         <View style={st.row}>
           {['All', 'Open', 'Mine'].map((f) => <Btn key={f} kind="plain" label={f} on={filter === f} onPress={() => setFilter(f)} />)}
@@ -139,13 +174,15 @@ const st = StyleSheet.create({
   btn: { minHeight: 48, paddingHorizontal: 18, justifyContent: 'center', alignItems: 'center', borderRadius: 24, overflow: 'hidden', backgroundColor: c.plum },
   plain: { backgroundColor: c.white, borderWidth: 1, borderColor: c.line },
   on: { backgroundColor: c.plum, borderColor: c.plum },
-  btnText: { ...bold, color: c.white, fontSize: 16 },
+  btnText: { ...bold, color: c.white, fontSize: 18 },
   ink: { color: c.plum },
   card: { backgroundColor: c.white, borderWidth: 1, borderColor: c.line, borderRadius: 18, padding: 14, gap: 4 },
   open: { borderColor: c.violet, borderWidth: 2, backgroundColor: c.soft },
   h1: { ...display, fontSize: 28 },
-  h2: { ...display, fontSize: 19 },
-  meta: { ...body400, fontSize: 16, color: c.violet },
-  text: { ...body400, fontSize: 17 },
-  warn: { ...bold, fontSize: 16, backgroundColor: '#e3d9f2', padding: 12, borderRadius: 14 },
+  h2: { ...display, fontSize: 21 },
+  meta: { ...body400, fontSize: 18, color: c.violet },
+  text: { ...body400, fontSize: 19 },
+  banner: { backgroundColor: '#ffe169', borderColor: c.plum, borderWidth: 2, borderRadius: 18, padding: 14, gap: 4 },
+  bannerText: { ...bold, fontSize: 20 },
+  warn: { ...bold, fontSize: 18, backgroundColor: '#fff3bf', padding: 12, borderRadius: 14 },
 });

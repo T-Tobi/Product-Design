@@ -23,5 +23,18 @@ with sync_playwright() as p:
     go();btn('New');card('Thu 17','Evening');btn('Take shift');btn('Student');card('Thu 17','Evening');btn('Cancel my shift');btn('Yes, cancel');chk('R12','needs medication-trained' in body())
     go();btn('Driver');card('Tue 15','Morning');chk('R13','only take vet trips' in body() and g.get_by_role('button',name='Take shift').count()==0)
     go();btn('Coordinator');btn('Gaps');chk('R13-coord',g.get_by_role('button',name='Add Dani').count()==1)
+    def offer():
+        go();btn('Retired');card('Tue 15','Morning');btn('Running late: offer my shift')
+    def accept(who):
+        btn(who);card('Tue 15','Morning');btn('Accept this shift')
+    offer();btn('New');card('Tue 15','Morning');chk('R14','Looking for cover' in body())
+    btn('Accept this shift');t=body();chk('R15',"Noor accepted" in t);chk('R16','Signed up\nPentti' in t)
+    btn('Coordinator');btn('Gaps');btn('Approve');btn('Shift list');card('Tue 15','Morning');chk('R17','Signed up\nNoor' in body())
+    offer();accept('Student');btn('Coordinator');btn('Gaps');btn('Decline');btn('Shift list');card('Tue 15','Morning');chk('R18','Signed up\nPentti' in body() and 'running late.' not in body())
+    offer();accept('Student');g.wait_for_timeout(32000);chk('R19-trained','Signed up\nAino' in body())
+    offer();accept('New');g.wait_for_timeout(32000);chk('R19-untrained','Signed up\nPentti' in body())
+    offer();btn('Student');chk('R20','Pentti’s shift is now available' in body());g.screenshot(path='banner.png')
+    g.get_by_role('button').filter(has_text='is now available').click();btn('Accept this shift');btn('Coordinator');chk('R21','waiting. Tap here to approve' in body());g.screenshot(path='approve.png')
+    g.get_by_role('button').filter(has_text='to approve').click();chk('R21-gaps','Transfer:' in body())
     b.close()
 srv.kill()
